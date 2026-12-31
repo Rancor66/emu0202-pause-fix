@@ -16,7 +16,7 @@ ZIP SHA-256 `585fa5f312e3e3264b909e4776b7a9dca334a08b3f2d24dcc5e05c8cd2de810d`
 
 **Check kernel trust first.** This is a locally signed package for the E-MU 0202 USB on Windows x64. The test PC used an active [Custom Kernel Signers policy](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/design/custom-kernel-signers) with Secure Boot and memory integrity enabled. The ZIP contains the signed driver and catalog. Windows must already trust the signer for kernel drivers on the target PC. A valid file signature alone cannot establish that trust.
 
-On a standard Windows 10 or 11 PC, expect this build to be rejected under the [Windows driver signing policy](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-). If you cannot confirm that your PC authorizes this signer, stop here and keep your working driver. A Microsoft-signed build would be needed for general installation.
+On a standard Windows 10 or 11 PC, expect this build to be rejected under the [Windows driver signing policy](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-). If the signer is not authorized, check the [CKS setup requirements](#custom-kernel-signers-with-secure-boot) before installing. A Microsoft-signed build would be needed for general installation.
 
 ### 1. Check the archive and identify the device
 
@@ -68,6 +68,98 @@ Restart Windows if prompted. If Windows reports a signature error or Device Mana
 Check **Driver Version** in Device Manager. It should read **6.0.1.4** and the device should report normal operation. Under **Settings → System → Sound**, select the E-MU output, play audio, pause for several seconds and resume. Repeat with a video.
 
 To revert, open **Properties → Driver → Roll Back Driver** for the E-MU. If that button is unavailable, choose **Update driver → Browse my computer for drivers → Let me pick from a list of available drivers on my computer** and select the previously recorded version. For an exported package, use **Have Disk** and browse to its INF. Restart if prompted and verify the previous version and audio output.
+
+## Custom Kernel Signers with Secure Boot
+
+**For a PC you administer with its own Secure Boot signing authority.** This setup affects every kernel driver on the PC. A normal Windows administrator account and the E-MU ZIP alone are insufficient. The tested PC used a signed, enforced, kernel-only App Control policy with Secure Boot and memory integrity enabled.
+
+### 1. Check whether the PC can use CKS
+
+For this x64 package, [Microsoft requires](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/design/custom-kernel-signers) Windows 11 24H2 or later with the April 2026 non-security update or later, an edition other than Home, UEFI 2.3 or later and Secure Boot. Use elevated Windows PowerShell to check the edition, build, boot state and existing policies.
+
+```powershell
+Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' |
+    Select-Object EditionID, DisplayVersion, CurrentBuild, UBR
+Confirm-SecureBootUEFI
+CiTool.exe --list-policies --json
+```
+
+For a first deployment, plan a clean Windows installation and initial device setup. Microsoft also requires a [Windows reset after the policy reaches the EFI partition](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/design/custom-kernel-signers#step-8-reset-windows). A normal reboot alone is insufficient. An existing CKS deployment can receive a signed policy update without reinstalling Windows.
+
+To keep Secure Boot enabled throughout, the platform owner must already control an authorized policy signing key or be able to authorize one through the existing Platform Key (PK). An OEM-managed PC with only factory keys normally lacks this capability. If you have neither, stop here. Ask the platform owner to provision the signing authority. Keep the existing Microsoft and OEM keys.
+
+Before deployment, back up the system, save the BitLocker recovery key if applicable, and prepare a signed recovery policy with the same policy ID and a higher version. Retain the policy signing key securely. An invalid policy can block boot or storage drivers. [Microsoft's signed policy recovery and removal instructions](https://learn.microsoft.com/en-us/windows/security/threat-protection/windows-defender-application-control/disable-windows-defender-application-control-policies) apply separately from driver rollback.
+
+### 2. Extract the public driver certificate
+
+Download the ZIP above and verify its SHA-256. Run the following in a new working directory containing the ZIP. Both the driver and catalog must carry the same public certificate. The check hashes the DER certificate, which differs from the TBS hash used in the policy XML.
+
+```powershell
+$zip = '.\E-MU-0202-USB-6.0.1.4-x64.zip'
+if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne
+    '585fa5f312e3e3264b909e4776b7a9dca334a08b3f2d24dcc5e05c8cd2de810d') {
+    throw 'Unexpected ZIP'
+}
+$package = New-Item -ItemType Directory -Path '.\E-MU-package'
+Expand-Archive -LiteralPath $zip -DestinationPath $package.FullName -ErrorAction Stop
+$expected = 'AEEE2D9D6B93E3CA3362896B60CDA98B20732B8071A8ACE25C5EB156B8EC5536'
+$sha256 = [Security.Cryptography.SHA256]::Create()
+try {
+    foreach ($file in 'amd64\emusba10.sys', 'emaud64.cat') {
+        $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $package.FullName $file)
+        $cert = $signature.SignerCertificate
+        if (!$cert -or $signature.Status -eq 'HashMismatch') { throw "Bad signature on $file" }
+        $digest = [BitConverter]::ToString($sha256.ComputeHash($cert.RawData)).Replace('-', '')
+        if ($digest -ne $expected) { throw "Unexpected signer on $file" }
+    }
+    [IO.File]::WriteAllBytes((Join-Path $package.FullName 'E-MU-driver.cer'), $cert.RawData)
+} finally { $sha256.Dispose() }
+```
+
+The extracted certificate identifies the driver signer. It belongs in the kernel signing scenario. The separate policy signer must chain to the target PC's PK or Key Exchange Key (KEK). Never put the E-MU certificate in the firmware PK or KEK. No E-MU private key is needed.
+
+### 3. Prepare the policy for the target PC
+
+Use the [Microsoft CKS deployment guide](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/design/custom-kernel-signers#custom-kernel-signers-deployment) for firmware enrollment and policy preparation. For a new deployment with an owner-controlled PK, use the signed **append** procedure in steps 1–2 to authorize your policy signer through KEK. If the signer is already authorized, leave firmware keys alone.
+
+For a new policy, start with `DefaultWindows_Enforced.xml` and merge reviewed rules for this machine's drivers, especially storage, chipset, USB, graphics and network. For an existing deployment, work from the owner's original policy XML and preserve its ID and update signers. An allow rule in another policy cannot override a block. The test PC used kernel hash rules for its existing third-party drivers. A different PC needs its own inventory.
+
+In a copy of the prepared XML, use the ConfigCI module to add the E-MU signer. For a new policy, add the owner's public policy certificate as an update signer and assign a unique policy ID once. Keep the ID for future versions.
+
+```powershell
+$xml = '.\TargetPolicy.xml'
+Add-SignerRule -FilePath $xml -CertificatePath '.\E-MU-package\E-MU-driver.cer' -Kernel
+# New policy only, with the owner's certificate from the authorized PK/KEK chain
+# Add-SignerRule -FilePath $xml -CertificatePath '.\PolicySigner.cer' -Update
+# Set-CIPolicyIdInfo -FilePath $xml -ResetPolicyID -PolicyName 'E-MU kernel drivers'
+```
+
+Review the XML before signing. The E-MU signer must appear under the kernel scenario (value `131`) and the owner's policy signer under `UpdateSigners`. A kernel signer rule trusts other kernel drivers signed with that certificate too. For a new kernel-only policy, follow Microsoft step 4 to remove UMCI option 0 and scenario 12. Keep memory integrity enabled. Remove option 6 for the signed policy and start with audit option 3. Preserve existing controls on managed PCs.
+
+### 4. Sign, deploy and verify
+
+Use the owner's signing workstation and Windows SDK SignTool. For each policy version, use a fresh output directory and set the version higher than the previous one. The example uses an authorized policy certificate already available in the signing user's personal store. Replace the placeholder with its thumbprint.
+
+```powershell
+$policyId = ([xml](Get-Content -LiteralPath $xml -Raw)).SiPolicy.PolicyID
+$signer = '<OWNER_POLICY_SIGNER_THUMBPRINT>'
+ConvertFrom-CIPolicy -XmlFilePath $xml -BinaryFilePath '.\policy.bin'
+signtool.exe sign /fd SHA256 /sha1 $signer /p7 . /p7co 1.3.6.1.4.1.311.79.1 /p7ce Embedded .\policy.bin
+if ($LASTEXITCODE -ne 0) { throw 'Policy signing failed' }
+Move-Item -LiteralPath '.\policy.bin.p7' -Destination ".\$policyId.cip"
+```
+
+Copy the signed CIP to the target PC and record its policy ID. After reviewing and [verifying the signed policy](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/deployment/use-signed-policies-to-protect-appcontrol-against-tampering), deploy the signed CIP through the owner's deployment process. On the target PC, CiTool can stage it on the EFI partition from elevated PowerShell.
+
+```powershell
+$policyId = '<POLICY_ID_WITH_BRACES>'
+CiTool.exe --update-policy ".\$policyId.cip" --json
+CiTool.exe --list-policies --json
+```
+
+Use the initial Windows reset described above for first-time activation. For updates, restart and verify the resulting policy. Check **Event Viewer → Applications and Services Logs → Microsoft → Windows → CodeIntegrity → Operational** for drivers that would be blocked. Resolve these before enforcement. Remove audit option 3, increment the version, sign again with the same authority and deploy the updated policy. Use the same ID for both stages.
+
+After restart, verify Secure Boot, memory integrity and the policy ID. The enforced policy should report `IsSignedPolicy`, `IsAuthorized` and `IsEnforced` as true. Then follow [Install on another PC](#install-on-another-pc). Windows also checks the catalog when staging a driver package. If the publisher is rejected, have the platform administrator review [package signing and publisher trust](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/signature-categories-and-driver-installation). A CKS rule covers kernel loading. Avoid importing an unknown certificate as a system-wide root.
 
 ## What changes
 
