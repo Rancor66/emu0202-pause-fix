@@ -4,6 +4,14 @@ This project investigates a system-wide playback stall on Windows with the E-MU 
 
 **Build from the original Creative driver** — the builder accepts the stock x64 6.0.1.1 Beta file directly. It produces the exact unsigned driver image used before local signing. Windows installation requires a separately signed package trusted by the target machine.
 
+## Signed package for Windows x64
+
+[Download E-MU 0202 USB 6.0.1.4 (ZIP)](https://github.com/Rancor66/emu0202-pause-fix/raw/main/E-MU-0202-USB-6.0.1.4-x64.zip)
+
+This archive contains the nine files from the package tested on one E-MU 0202 USB. The driver and catalog use a local signing certificate. Windows on another computer may reject the package under its own driver signing policy. The archive includes Creative/E-MU components and is an unofficial build.
+
+ZIP SHA-256 `585fa5f312e3e3264b909e4776b7a9dca334a08b3f2d24dcc5e05c8cd2de810d`
+
 ## What changes
 
 In the tested build, the state handler at RVA `0x2ff3c` calls a routine that deletes cloned AVStream stream pointers on entry to PAUSE. A pending render packet can lose its reference before playback resumes. The observed stall involved a discrepancy of 8,640 bytes, equivalent to three 10 ms packets at 48 kHz, stereo, 24-bit packed PCM. The exact fate of those three packets remains unconfirmed.
