@@ -1,0 +1,11 @@
+*.sys
+*.cat
+*.pfx
+*.p12
+*.key
+*.pem
+*.dmp
+*.etl
+*.log
+__pycache__/
+.venv/
