@@ -10,7 +10,7 @@ from unicorn.x86_const import (
     UC_X86_REG_R8 as R8, UC_X86_REG_RSP as RSP, UC_X86_REG_RIP as RIP,
 )
 
-from patch import patch
+from patch import patch, prepare_input
 
 STACK, DATA, STUB, PROBE = 0x80000000, 0x90000000, 0xA0000000, 0xB0000000
 STOP = STUB + 0xF00
@@ -216,7 +216,7 @@ def main():
     parser.add_argument("source", type=Path)
     raw = parser.parse_args().source.read_bytes()
     candidate = patch(raw)
-    old, new = pefile.PE(data=raw), pefile.PE(data=candidate)
+    old, new = pefile.PE(data=prepare_input(raw)), pefile.PE(data=candidate)
     cases = verify(old, new)
     copies = verify_resumed_copy(old, new)
     print(f"Passed: {cases} state sequences and {copies} resume-copy checks")

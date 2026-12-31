@@ -2,7 +2,7 @@
 
 This project investigates a system-wide playback stall on Windows with the E-MU 0202 USB interface. Audio could disappear and video could stop advancing after a pause. The patch changes how the x64 `emusba10.sys` driver handles pending playback buffers.
 
-**Scope** — offline research for one exact, previously modified driver build. The repository contains Python source and tests. The vendor driver, local signing material and installer are outside the project. The output is unsigned and intended for offline inspection.
+**Build from the original Creative driver** — the builder accepts the stock x64 6.0.1.1 Beta file directly. It produces the exact unsigned driver image used before local signing. Windows installation requires a separately signed package trusted by the target machine.
 
 ## What changes
 
@@ -12,22 +12,25 @@ In the tested build, the state handler at RVA `0x2ff3c` calls a routine that del
 - At RVA `0x30004`, redirect repeated PAUSE to the relocated state store.
 - The existing cleanup on PAUSE → ACQUIRE remains in place.
 
-## Reproduce the offline check
+## Build and verify
 
-Use Python 3.12 and a local copy of the exact modified 6.0.1.2 x64 input. This predecessor already contains section alignment, NX and mutex changes. The stock Creative package has a different hash. The code checks the full input SHA-256, the expected bytes at both locations and the resulting SHA-256. It removes the obsolete embedded certificate, updates the PE checksum and creates a new file without overwriting an existing one.
+Use Python 3.12 and your own copy of `amd64/emusba10.sys` from the [Creative E-MU 0202 USB support page](https://support.creative.com/Products/ProductDetails.aspx?prodID=15186&prodName=E-MU+0202+USB). The tested input is the 64-bit 6.0.1.1 Beta driver dated 7 October 2010. Check the SHA-256 of the extracted SYS file. The previously modified 6.0.1.2 input is also supported.
+
+For the stock image, `stock.py` rebuilds the PE layout with page-aligned sections, relocates code and metadata, adjusts pool allocation for NX and changes three mutex waits to non-alertable waits. The builder checks the aligned image against a known hash before applying the pause fix. It removes the obsolete signature, updates the PE checksum and verifies the final hash before creating a new file.
 
 | Image | SHA-256 |
 | --- | --- |
+| Stock 6.0.1.1 Beta x64 input | `ded4b48d46a5d1243463318fb4dee1836f5bc08f34139239c92edd656d4b2c73` |
 | Modified 6.0.1.2 input | `237ddc1c9dacefb75c95e0da0390ec10cca238bba58e0c0464f5572176fc7559` |
 | Unsigned output | `c060433daf497d673ea627883e72115c381fbd46054d02e9b1c60ed9e92e30c2` |
 
 ```sh
 python -m pip install -r requirements.txt
-python verify_pause.py /path/to/modified/emusba10.sys
-python patch.py /path/to/modified/emusba10.sys candidate.sys
+python patch.py /path/to/amd64/emusba10.sys candidate.sys
+python verify_pause.py /path/to/amd64/emusba10.sys
 ```
 
-The test builds the candidate in memory. It runs the original and modified instructions under Unicorn with simulated AVStream calls. The 30 state sequences cover three load addresses, render and capture, and zero to four pending clones. Six additional checks compare the resumed copy of a 2,880-byte packet before and after the patch.
+Both inputs produced the same unsigned image and passed all 36 checks. The test compares the prepared image before the pause fix with the final image under Unicorn, using simulated AVStream calls. The 30 state sequences cover three load addresses, render and capture, and zero to four pending clones. Six additional checks compare the resumed copy of a 2,880-byte packet before and after the patch.
 
 ## Results on one E-MU 0202 USB
 

@@ -1,4 +1,4 @@
-"""Offline pause-queue patch for one exact E-MU 0202 x64 driver build."""
+"""Build the unsigned E-MU 0202 x64 pause fix from a supported input."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -6,13 +6,23 @@ import struct
 
 import pefile
 
+from stock import STOCK_HASH, prepare_stock
+
 SOURCE_HASH = "237ddc1c9dacefb75c95e0da0390ec10cca238bba58e0c0464f5572176fc7559"
 OUTPUT_HASH = "c060433daf497d673ea627883e72115c381fbd46054d02e9b1c60ed9e92e30c2"
 
 
+def prepare_input(raw: bytes) -> bytes:
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest == STOCK_HASH:
+        return prepare_stock(raw)
+    if digest == SOURCE_HASH:
+        return raw
+    raise ValueError("Unsupported input. Check the SHA-256 values in README.md.")
+
+
 def patch(raw: bytes) -> bytes:
-    if hashlib.sha256(raw).hexdigest() != SOURCE_HASH:
-        raise ValueError("Unsupported input. This patch requires the exact modified 6.0.1.2 build.")
+    raw = prepare_input(raw)
     image = pefile.PE(data=raw)
     edits = {
         0x2ff90: (
